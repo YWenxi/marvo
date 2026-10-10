@@ -1,0 +1,27 @@
+# Final eval: PyVision-Image-7B-SFT base ckpt, served externally via vllm on
+# :8000 (--direct-url). Protocol matches the in-run per-round quick
+# evals (official tier, t0.6/top_k20, tightened caps) for comparability.
+model:
+  path: /root/slime-rzero/pretrained_models/PyVision-Image-7B-SFT
+  plugin: ""                # qwen2_5_vl auto-detect from the export's config.json
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 20
+  repetition_penalty: 1.0
+  max_workers: 48
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+  max_images: 20
+
+benchmarks:
+  - name: tirbench          # full ~1204q (not the 24pc quick slice)
+
+out_dir: /root/slime-rzero/evals/bench_7b_sft_base/tirbench
+tag: 7b-sft-base

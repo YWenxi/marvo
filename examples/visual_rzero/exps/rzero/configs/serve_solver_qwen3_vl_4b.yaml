@@ -1,0 +1,13 @@
+# sglang server config for the Solver served during the Challenger phase and the
+# difficulty filter. `model-path`, `port`, and `host` are overridden by
+# launch_serve.sh (it passes the round-specific HF checkpoint), so the value here
+# is only a default for standalone use.
+model-path: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+host: 0.0.0.0
+port: 30001
+mem-fraction-static: 0.75
+# The Solver is hit with hundreds of concurrent solves; let each worker batch
+# aggressively and keep large image prefills from blocking decode.
+max-running-requests: 128
+chunked-prefill-size: 4096
+cuda-graph-max-bs: 64

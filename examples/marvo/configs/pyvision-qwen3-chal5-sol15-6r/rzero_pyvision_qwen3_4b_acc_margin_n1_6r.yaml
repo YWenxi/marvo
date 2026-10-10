@@ -1,0 +1,176 @@
+# Marvo config: PYVISION regime + ACC_MARGIN reward, SINGLE-SAMPLE
+# scoring — 6-ROUND run (user, 2026-08-26): challenger 5 steps, solver 15
+# steps, eval avg@2 on TIR-Bench, ALL HF ckpts kept for later evaluation.
+# Sibling of rzero_pyvision_qwen3_4b_acc_margin_n1_10r.yaml (the 10r eval@1
+# series, archived under checkpoints/pyvision-series-10r-chal10-sol10-eval@1).
+#
+# Series: checkpoints/pyvision-series-6r-chal5-sol15-eval@2/ — three matched
+# runs (acc_margin, uncertainty, acc_margin+cotrain) isolating reward_type and
+# train_mode on the pyvision regime.
+#
+# Volume per round: challenger 5 steps (8*5 = 40 images/round), collection
+# 12 MCQs/image (~480 candidates, ~120 kept), max_mcqs 120, solver 15 steps *
+# bs 8 = 120 row-passes = ONE pass over ~120 fresh rows (user, 2026-08-26 —
+# supersedes the launch-time 4/image, 80-cap, ~1.5-epoch design; applied from
+# round 2 of the uncertainty run, round 1 of the other two).
+#
+# EVAL avg@2 (user, 2026-08-26): n_samples 2 at temperature 1.0 (temp 0 would
+# make both samples identical greedy decodes; 1.0 matches the training
+# sampling distribution), rp 1.0. acc_tool_at_n / acc_direct_at_n are the
+# MEAN over the 2 samples (avg@2). Same 196-q stratified TIR subset.
+#
+# max_hf_keep: null — keep EVERY round's HF export (user, 2026-08-26: "keep
+# all the hf ckpt for all later evaluation"). ~12G/side/round -> ~145G/run.
+# prune_fsdp stays: only the latest FSDP dir per side survives (optimizer
+# carryover); the HF exports are the deliverables.
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero WANDB_MODE=offline \
+#     python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/rzero_pyvision_qwen3_4b_acc_margin_n1_6r.yaml
+
+run:
+  name: qwen3_4b-pyvision-acc-margin-n1-6r
+  rounds: 6
+  ckpt_root: /root/slime-rzero/checkpoints/pyvision-series-6r-chal5-sol15-eval@2/rzero-v2-qwen3_4b-pyvision-acc-margin-n1-6r
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # deferred prune keeps the latest FSDP dir per side for
+                        # optimizer carryover (see Orchestrator._carryover_load)
+  max_hf_keep:          # null = keep ALL per-round HF ckpts (user, 2026-08-26)
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+  image_root: /root/slime-rzero/datasets/rzero_train_v0
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps = 40
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_pyvision_free  # PYVISION-WIRE challenger (user, 2026-08-26):
+                                    # same <code>/<interpreter>/image_clue regime as
+                                    # the solver + guard chain + no-crop commit steer
+      max_turns: 5
+  reward:
+    name: solver_scored
+    params:
+      reward_type: acc_margin   # pyvision acc minus direct acc on the served Solver
+      on_parse_fail: -1.0
+  reward_solver_mode: both        # *_margin runs primary(pyvision)+direct regardless
+  reward_solver_primary_mode: pyvision
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 1                  # SINGLE-SAMPLE margin (zoom n1 convention):
+                                  # margin in {-1,0,+1}, group-normalized by GRPO
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 4096              # tail cap (smoke-v2 patch)
+    max_tool_turns: 4             # tail cap on reward-solve chains
+    concurrency: 128              # validated 2.9x on reward solves (smoke v2)
+  training:
+    steps: 5                    # 5*8 = 40 images/round (user, 2026-08-26)
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12      # global batch = 8*12 = 96 over 4 DP ranks
+    max_response_len: 8192      # pyvision episodes carry figure observation
+                                # tokens in the response budget (solver convention)
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.5      # 4/4 split: 4B on 4 GPUs
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8              # pyvision rows auto-raise to 2*code_budget+4
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5
+      gold_key: gold_label
+      tool_bonus: 0.2           # price inspection (anti short-circuit; smoke-validated)
+  # Pyvision-ONLY solver training (same call as the 10r series): every kept
+  # MCQ emits ONE pyvision row; direct stays UNTRAINED — the eval's direct
+  # column is the true comparator.
+  train_mode: pyvision
+  direct_ratio: 0.5             # unused when train_mode != *_both
+  training:
+    steps: 15                   # user, 2026-08-26: 15 * bs 8 = 120 row-passes
+                                # = ONE pass over ~120 fresh pyvision rows
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 8192      # pyvision p99 ~6.9k text tokens (RESULTS.md)
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 12          # 40 imgs x 12 = 480 candidates; ~26% band yield
+                              # -> ~120 kept (user, 2026-08-26: fresh 120 rows,
+                              # solver 15 steps * bs 8 = ONE pass, no 3-epoch reuse)
+  max_mcqs: 120           # cap at one solver pass
+  concurrency: 8              # 8 imgs x 12 MCQs = 96 generation episodes; pool
+                              # primed to 96+128=224 at collect start (2026-08-26)
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 4096, repetition_penalty: 1.05}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 128            # was 64 (2026-08-26): filter dominates collection;
+                                # solver server rebalanced to 6 GPUs
+
+eval:
+  n_samples: 2                # avg@2 (user, 2026-08-26): acc_*_at_n = mean of 2
+  temperature: 1.0            # MUST be > 0 at n=2 (temp 0 => identical greedy
+                              # samples); matches the training sampling temp
+  repetition_penalty: 1.0       # pyvision finding: no rp with the guards (0.817 > 0.780)
+  modes: pyvision,direct        # the acc_margin pair ("both"/"all" keep v1 meanings)
+  interval: 1               # eval EVERY round (TIR is the only bench)
+  num_workers: 128            # server capacity ~1024 (8 dp x 128);
+                              # sandbox pool auto-follows
+  serve_gpus: 8
+  benchmarks:
+    - name: tir_bench         # 196-question stratified subset (24/category);
+                              # full 665 ad-hoc for anchors
+                              # (datasets/TIR-Bench/test_questions.jsonl)
+      questions: /root/slime-rzero/datasets/TIR-Bench/eval_questions_24pc.jsonl
+      image_root: /root/slime-rzero/datasets/TIR-Bench
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 6    # collection: Solver (difficulty filter = ~8x the
+                              # generation work) on low 6 (was 4, 2026-08-26) ...
+  collect_challenger_gpus: 2  # ... Challenger server on high 2 (disjoint)

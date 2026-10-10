@@ -1,0 +1,218 @@
+# Marvo config: PYVISION **STRICT-REFERENCE** regime on
+# PyVision-Video-7B-SFT (Qwen2.5-VL-7B) — 10-round acc_margin run.
+#
+# STRICT-REFERENCE (new, 2026-08-31, branch marvo-pyvision-strict-
+# qwen25-7b): the pyvision regime with every tolerance shim REMOVED, faithful
+# to the original PyVision-RL harness (references/pyvison-rl):
+#   * prompt is the verbatim vistool_with_img_info_v2 template — NO grounding
+#     hint (solver rows, served solves, challenger messages all match)
+#   * returned figures are advertised as <image_clue_N> but NEVER injected —
+#     referencing them NameErrors into <interpreter>Error: (the reference's
+#     own injection loop is commented out)
+#   * no guard chain (dup/gridless/full-display steers), no no-crop commit
+#     steer, no force-commit, no first-impression prior — a capped episode
+#     stands as-is and the reward prices it (usually no_format)
+#   * code budget 15 (the reference safety cap) instead of the shimmed 8
+# Rationale: shim-trained policies co-adapt to the scaffolding (measured
+# 2026-08-30: r8 solver 0.829 ours / 0.188 original harness) and the shims
+# remove the mistake-avoidance gradient. The 7B SFT is the PyVision-RL
+# authors' own pre-RL checkpoint — already trained on this exact regime, so
+# it needs no scaffolding.
+#
+# The flag is threaded coherently (all four must agree — enforced by config
+# review, not code): challenger.agent.params.strict_reference (canonical;
+# the orchestrator derives the collection wire format from it),
+# solver.agent.params.strict_reference, challenger.solver_sampling.
+# strict_reference (reward solves), eval.strict_reference.
+#
+# Init: pretrained_models/PyVision-Video-7B-SFT-oldlayout — the SFT ckpt
+# key-renamed to the old transformers layout this sglang serves (pure prefix
+# rename of PyVision-Video-7B-SFT, 729 keys byte-identical values).
+#
+# Round-0 anchors (2026-08-31, experimental harness, full-191 V*, temp 0
+# n=1, SHIMMED execution but verbatim prompt): pyvision 0.7487 / direct
+# 0.3927 (51/191 direct no_format — the SFT emits <code> even under the
+# no-tool prompt). The strict round-0 re-measure lands in the run's eval dir.
+# NOTE on eval noise: 4B reads showed @2 is ±0.04 noise; V* @2 here is the
+# curve, full-191 anchors ad-hoc.
+#
+# Differences vs the 4B 10r eval2 config (beyond the strict flag):
+#   * max_tool_turns 15 everywhere (strict has no force-commit rescue — a
+#     short cap silently zeroes solves instead of rescuing them)
+#   * reward-solve max_tokens 8192 (was 4096 tail cap — same reason)
+#   * 7B: 4/4 splits unchanged (FSDP 7B ~28GB/GPU sharded + activations fits
+#     80GB; serving dp4 trivial)
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero WANDB_MODE=offline \
+#     python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/pyvision/rzero_pyvision_qwen2_5_7b_sft_strict_10r_eval2.yaml
+
+run:
+  name: qwen2_5_7b-sft-pyvision-strict-acc-margin-10r
+  rounds: 10
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_7b-sft-pyvision-strict-acc-margin-10r
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # deferred prune keeps the latest FSDP dir per side for
+                        # optimizer carryover (see Orchestrator._carryover_load)
+  max_hf_keep:          # null = keep EVERY round's HF export (eval2 convention)
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen2_5_vl
+    base_hf: /root/slime-rzero/pretrained_models/PyVision-Video-7B-SFT-oldlayout
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen2_5_vl
+    base_hf: /root/slime-rzero/pretrained_models/PyVision-Video-7B-SFT-oldlayout
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+  image_root: /root/slime-rzero/datasets/rzero_train_v0
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps = 80
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_pyvision_free
+      max_turns: 15             # collection session budget (orchestrator reads
+                                # this for CollectJob.challenger_max_turns)
+      strict_reference: true    # STRICT: no hint/injection/guards/commit steer
+      pyvision_max_code_turns: 15   # training-tool budget = reference safety cap
+  reward:
+    name: solver_scored
+    params:
+      reward_type: acc_margin   # pyvision acc minus direct acc on the served Solver
+      on_parse_fail: -1.0
+  reward_solver_mode: both        # *_margin runs primary(pyvision)+direct regardless
+  reward_solver_primary_mode: pyvision
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 1                  # SINGLE-SAMPLE margin (zoom n1 convention)
+    temperature: 1.0
+    repetition_penalty: 1.0       # strict regime has no guards needing rp (0.817
+                                  # harness finding: no rp once deadlock-safe)
+    max_tokens: 8192              # strict: no force-commit rescue on truncation
+    max_tool_turns: 15            # strict code budget (was 4 as a shim tail cap)
+    # Worker-count scaling MEASURED swarm-free (2026-09-01, strict 15-turn
+    # episodes, dp8 idle server, 191q both modes, 0 errors): 16 -> 10:25,
+    # 32 -> 8:15 (knee), 64 -> 8:45 + queueing blips. Reward solves run
+    # against a 4-GPU (dp4) server shared with challenger training, so use
+    # half the dp8 knee: 16.
+    concurrency: 16
+    strict_reference: true        # reward solves see exactly what training sees
+  training:
+    steps: 10                   # 10*8 = 80 images/round
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12      # global batch = 8*12 = 96 over 4 DP ranks
+    max_response_len: 8192      # pyvision episodes carry figure observation
+                                # tokens in the response budget (6r convention)
+    temperature: 1.0
+    lr: 1e-6
+    # 7B colocate (challenger phase trains on 4 GPUs with its rollout engine;
+    # the other 4 serve the solver). slime colocate defaults BOTH offloads on
+    # (arguments.py:1628): trainer sleep()s to CPU during rollout, engine runs
+    # enable_memory_saver and releases memory during training — the sides only
+    # coexist at engine startup (static KV pre-alloc while trainer holds
+    # params; Adam states materialize lazily at first step) and at weight
+    # update. 0.6 gives the engine a real KV pool for 15-turn episodes
+    # (raised from the ultra-conservative 0.3 after reviewing the offload
+    # cycle, 2026-09-01); TP=2 keeps weights at 8.3GB/GPU. If engine init
+    # OOMs, back off to 0.45 — sentinel resume makes it cheap.
+    sglang_mem_fraction: 0.6
+    rollout_num_gpus_per_engine: 2
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8              # pyvision rows auto-raise to 2*code_budget+4
+      strict_reference: true    # STRICT training rollouts (no shims)
+      pyvision_max_code_turns: 15
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5      # prices no_format strict episodes (the signal)
+      gold_key: gold_label
+      tool_bonus: 0.2           # price inspection (anti short-circuit; smoke-validated)
+  # Pyvision-ONLY solver training (2026-08-22 convention): every kept MCQ emits
+  # ONE pyvision row; direct stays UNTRAINED as the eval comparator.
+  train_mode: pyvision
+  direct_ratio: 0.5             # unused when train_mode != *_both
+  training:
+    steps: 10                   # pyvision-only: <= 80 rows = one pass at 10 * bs 8
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 8192      # 7B SFT eval p99 well under this even at 15 turns
+    temperature: 1.0
+    lr: 1e-6
+    # Solver phase trains on ALL 8 GPUs (gold_answer needs no served model):
+    # FSDP states ~12-17GB/GPU — comfortable. TP=2 rollout + 0.5 keeps KV
+    # generous while leaving ~40GB/GPU for training.
+    sglang_mem_fraction: 0.5
+    rollout_num_gpus_per_engine: 2
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 80            # one pass: 80 MCQs per round
+  concurrency: 8
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 8192, repetition_penalty: 1.0}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 10240
+    max_tool_turns: 15          # strict filter solves (was 5)
+    concurrency: 24             # dp6 collection server ~ 3/4 of the dp8 knee
+                                # (32, measured 2026-09-01)
+    strict_reference: true      # filter sees the strict solver (curriculum honesty)
+
+eval:
+  n_samples: 2              # avg@2 (eval2 convention)
+  temperature: 1.0          # temp 0 at n=2 draws two identical greedy samples
+  repetition_penalty: 1.0
+  modes: pyvision,direct        # the acc_margin pair
+  interval: 1               # eval EVERY round
+  num_workers: 32             # the measured knee on dp8 (2026-09-01: 8:15
+                              # for 191q both modes; 64 is past it)
+  serve_gpus: 8
+  max_tool_turns: 15            # strict eval budget
+  strict_reference: true        # honest in-training numbers (paper-comparable)
+  benchmarks:
+    - name: vstar             # primary anchor (191q; 7B SFT baseline 0.7487
+                              # shimmed-prompt-verbatim / strict TBD round 0)
+      questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+      image_root: /root/slime-rzero/datasets/vstar_bench
+    - name: tir_bench         # 196-question stratified subset (24/category),
+                              # cross-run comparable with the 4B series
+      questions: /root/slime-rzero/datasets/TIR-Bench/eval_questions_24pc.jsonl
+      image_root: /root/slime-rzero/datasets/TIR-Bench
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 6    # collection: Solver server (filter, ~8x work) on low 6 ...
+  collect_challenger_gpus: 2  # ... Challenger server (generation) on high 2 (6r split)

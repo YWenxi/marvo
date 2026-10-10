@@ -1,0 +1,107 @@
+# R-Zero co-training: Challenger=Solver=Qwen2.5-VL-3B, uncertainty reward.
+# 4/4 GPU-split A/B pair, LEGACY log-prob path (logprob_chunk_size: 0).
+# Identical to rzero-qwen2_5_3b-unc-4x4-chunked.yaml except that knob (and
+# ckpt_root/model_name labels), so the pair isolates legacy-vs-chunked at the
+# same split. NOTE: this legacy arm trains the challenger on only 4 GPUs
+# (24 samples/GPU) and may hit the fp32 log-prob OOM the chunked arm avoids --
+# that outcome is itself a data point. See exps/TROUBLESHOOTING.md section 5.
+# Read by scripts/train_rzero.sh.
+
+rounds: 6                 # R: number of big iterations
+challenger_steps: 20      # m: Challenger --num-rollout per round
+solver_steps: 20          # n: Solver --num-rollout per round
+
+# model_name is a label only (wandb group + snapshot manifest); distinct per
+# A/B arm so the two runs land in separate wandb groups.
+model_name: Qwen2.5-VL-3B-4x4-legacy
+base_hf: /root/slime-rzero/pretrained_models/Qwen2.5-VL-3B-Instruct
+
+# --- Per-side model overrides (optional) ---------------------------------------
+# Challenger and Solver are the SAME model here; only the serve configs need to
+# point at the 3B model (family is auto-detected from base_hf's config.json).
+challenger_base_hf: ""
+solver_base_hf: ""
+challenger_model_name: ""
+solver_model_name: ""
+challenger_serve_config: serve_challenger_qwen2_5_vl_3b.yaml
+solver_serve_config: serve_solver_qwen2_5_vl_3b.yaml
+challenger_family: ""
+solver_family: ""
+
+# Challenger-phase resources: 4/4 split (serve Solver on 4, train on 4).
+# GRPO group 12 as in rzero-qwen2_5_3b-unc.yaml => global_batch 8*12=96 over
+# 4 DP ranks = 24 samples/GPU.
+challenger_sglang_mem_fraction: 0.5
+challenger_n_samples_per_prompt: 12
+
+# FSDP log-prob/entropy path: 0 = legacy full-tensor fp32 (pre-chunking
+# behavior, bitwise identical); >0 = chunked (--logprob-chunk-size).
+logprob_chunk_size: 0
+
+# Image pool (user-provided). data_prep.py builds the Challenger parquet from
+# this once; collect_mcqs.py reads the same pool each round.
+images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+image_root: /root/slime-rzero/datasets/rzero_train_v0
+
+# Challenger (any variant in challenger_rl): naive | tool_zoom_in |
+# tool_zoom_in_sample | tool_zoom_in_free
+challenger_type: tool_zoom_in_free
+challenger_max_turns: 5
+
+# Per-round Challenger images (see rzero-qwen2_5_3b-unc.yaml for the full note).
+challenger_rollout_batch_size: 8
+challenger_shuffle_seed: 42
+challenger_images_per_round: ""
+# Parallel worker processes for the per-round data_prep (selective-search bound).
+data_prep_workers: 32
+# Challenger-phase reward (challenger_rl.reward).
+reward_type: uncertainty
+solver_primary_mode: tool
+solver_mode: both
+solver_n_tool: 4
+solver_n_direct: 4
+
+# Solver (on-policy "thinking with images" agent)
+solver_max_turns: 8
+
+# Difficulty filter (R-Zero curriculum): keep MCQs whose Solver pass-rate is in
+# [low, high], estimated from filter_k solves.
+difficulty_low: 0.25
+difficulty_high: 0.75
+filter_k: 8
+
+# MCQs generated per image during collection (see rzero-qwen2_5_3b-unc.yaml).
+mcqs_per_image: 4
+
+# Cap collection: stop after this many MCQs survive the filter.
+max_mcqs: 160
+
+# Output root for checkpoints, converted HF, and per-round solver parquets.
+ckpt_root: /root/slime-rzero/checkpoints/rzero-qwen2_5_3b-unc-4x4-legacy
+
+# Single-node GPU split.
+#  - Challenger phase: served Solver on the top `solver_serve_gpus`; Challenger
+#    trains on the rest.
+#  - Collection: Solver server on `collect_solver_gpus` (low end) + Challenger
+#    server on `collect_challenger_gpus` (high end), disjoint.
+#  - Solver phase: whole node.
+solver_serve_gpus: 4         # the 4/4 split under test (unc baseline uses 2/6)
+collect_solver_gpus: 4
+collect_challenger_gpus: 4
+
+# --- Monitoring / eval (optional; each feature self-disables when empty/0) ----
+eval_questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+eval_image_root: /root/slime-rzero/datasets/vstar_bench   # image root for eval_questions (defaults to image_root)
+eval_n_samples: 1         # Solver samples per mode (tool+direct) per question (1 suffices at temp 0)
+eval_temperature: 0       # eval sampling temperature (0 = greedy; raise to diverge n samples)
+eval_serve_gpus: 8        # GPUs for the eval Solver server (GPUs are free here)
+
+eval_hrbench4k_questions: /root/slime-rzero/datasets/hrbench4k_eval/questions.jsonl
+eval_hrbench4k_image_root: /root/slime-rzero/datasets/hrbench4k_eval
+eval_hrbench8k_questions: /root/slime-rzero/datasets/hrbench8k_eval/questions.jsonl
+eval_hrbench8k_image_root: /root/slime-rzero/datasets/hrbench8k_eval
+eval_realworldqa_questions: /root/slime-rzero/datasets/realworldqa_eval/questions.jsonl
+eval_realworldqa_image_root: /root/slime-rzero/datasets/realworldqa_eval
+
+# Fixed-image probe (see rzero-qwen2_5_3b-unc.yaml).
+probe_count: 8

@@ -1,0 +1,15 @@
+# sglang server config for a Qwen2.5-VL-7B Solver served during the Challenger
+# phase and the difficulty filter. `model-path`, `port`, and `host` are
+# overridden by launch_serve.sh (it passes the round-specific HF checkpoint), so
+# the value here is only a default for standalone use.
+#
+# Same serving knobs as the 4B config: 7B (bf16 ~15GB weights) fits an
+# A100-80GB with ample headroom at mem-fraction 0.75. If OOM appears at small
+# dp-size, lower cuda-graph-max-bs to 32 first.
+model-path: /root/slime-rzero/pretrained_models/Qwen2.5-VL-7B-Instruct
+host: 0.0.0.0
+port: 30001
+mem-fraction-static: 0.75
+max-running-requests: 128
+chunked-prefill-size: 4096
+cuda-graph-max-bs: 64

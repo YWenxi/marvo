@@ -1,0 +1,1 @@
+python -m sglang.launch_server --config examples/r_zero_thinking_with_images/configs/serve_qwen2_5_vl_7b_instruct.yaml

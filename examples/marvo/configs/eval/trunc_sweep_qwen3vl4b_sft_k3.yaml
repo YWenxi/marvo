@@ -1,0 +1,28 @@
+# Truncation sweep: PyVision-SFT Qwen3-VL-4B (hf_iter429), NON-strict pyvision
+# harness (force-commit on code-budget STOP) with max_tool_turns=3.
+# k=15 is the full-budget reference arm; direct acc = 0.801 (vstar, strict).
+model:
+  path: /root/slime-rzero/checkpoints/pyvision-sft-qwen3vl-4b/hf_iter429
+  plugin: ""
+  gpus: "0,1,2,3,4,5,6,7"
+  port: 30001
+  fleet: auto
+  serve: {}
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.0
+  n_samples: 1
+  max_tokens: 10240
+  max_tool_turns: 3
+  repetition_penalty: 1.0
+  max_workers: 64
+  strict_reference: false   # v2 harness: force-commit nudge when budget hits
+
+benchmarks:
+  - name: vstar
+  - name: mathvision
+  - name: realworldqa
+
+out_dir: /root/slime-rzero/evals/bench_trunc_sweep_qwen3vl4b_sft/k3
+tag: qwen3vl4b-sft-trunc-k3

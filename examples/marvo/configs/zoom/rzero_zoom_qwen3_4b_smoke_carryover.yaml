@@ -1,0 +1,133 @@
+# SMOKE TEST for the optimizer-carryover fix (2026-08-18) — NOT an experiment.
+# 2 rounds, 2 steps per phase per round: just enough to verify the new binding
+# end-to-end before the full 20-round rerun of the n1_20r config:
+#   r1: both sides cold-start (no tracker anywhere)
+#   r2: "optimizer carryover" log lines; --load = round_1 FSDP dir;
+#       --num-rollout = 2 + 2 = 4 (absolute); tracker round_2 == 4;
+#       optimizer/rng actually restored (FSDP load logs)
+#   deferred prune: round_1 FSDP pruned only AFTER round_2 export; round_2 kept
+#   silent-death guard + eval.interval gating unchanged
+# Evals skipped (benchmarks: []) — eval binding was already GPU-validated on
+# the real run. Delete this ckpt_root after the check passes.
+
+run:
+  name: smoke-carryover-2round
+  rounds: 2
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-smoke-carryover
+  resume: true
+  prune_fsdp: true
+  max_hf_keep: 5
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_vstar/images.jsonl
+  image_root: /root/slime-rzero/datasets/vstar_bench
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps = 16
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_zoom_in_free
+      max_turns: 5
+  reward:
+    name: solver_scored
+    params:
+      reward_type: acc_margin
+      on_parse_fail: -1.0
+  reward_solver_mode: both
+  reward_solver_primary_mode: tool
+  solver_sampling:
+    n_samples: 1
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 64
+  training:
+    steps: 2                    # SMOKE: 2 steps per phase per round
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12
+    max_response_len: 4096
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.5
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5
+      gold_key: gold_label
+  train_mode: both
+  direct_ratio: 0.5
+  training:
+    steps: 2                    # SMOKE: 8 rows kept -> 16 rows = 2 steps * bs 8
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 6144
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 8             # SMOKE volume
+  concurrency: 8
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 4096, repetition_penalty: 1.05}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 32
+
+eval:
+  n_samples: 1
+  temperature: 0
+  modes: both
+  interval: 1
+  serve_gpus: 8
+  benchmarks: []          # SMOKE: skip evals; eval binding already validated
+
+resources:
+  solver_serve_gpus: 4
+  collect_solver_gpus: 4
+  collect_challenger_gpus: 4

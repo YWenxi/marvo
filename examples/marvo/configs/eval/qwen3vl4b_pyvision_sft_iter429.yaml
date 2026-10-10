@@ -1,0 +1,33 @@
+# Benchmark eval: PyVision-SFT Qwen3-VL-4B (iter429, frozen-ViT SFT on
+# PyVision-Image-SFT-Data) vs base Qwen3-VL-4B-Instruct, pyvision + direct.
+#
+# Base anchors (training-free harness): V* pyvision ~0.82 / direct ~0.80.
+#
+#   PYTHONPATH=/root/slime-rzero python3 -m examples.marvo.eval.run \
+#       examples/marvo/configs/eval/qwen3vl4b_pyvision_sft_iter429.yaml [--limit N]
+
+model:
+  path: /root/slime-rzero/checkpoints/pyvision-sft-qwen3vl-4b/hf_iter429
+  plugin: ""                # auto-detect from config.json (qwen3_vl)
+  gpus: "0,1,2,3,4,5,6,7"
+  port: 30001
+  fleet: auto
+  serve: {}
+
+sampling:
+  modes: [pyvision, direct]
+  temperature: 0.0
+  n_samples: 1
+  max_tokens: 10240
+  max_tool_turns: 15
+  repetition_penalty: 1.0
+  max_workers: 64
+  strict_reference: true
+
+benchmarks:
+  - name: vstar             # 191q MCQ — primary anchor vs base
+  - name: realworldqa       # 765q MCQ
+  - name: mathvision        # 304q testmini (190 MCQ + 114 open math)
+
+out_dir: /root/slime-rzero/evals/bench_qwen3vl4b_pyvision_sft_iter429
+tag: qwen3vl4b-pyvision-sft-iter429

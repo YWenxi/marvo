@@ -1,0 +1,69 @@
+# Solver-ONLY, single-mode (TOOL) training on a PRIOR experiment's questions.
+#
+# Decouples question generation from Solver training: reuse the MCQs an existing
+# R-Zero run already generated (its data/solver/round_*.parquet) and train ONLY
+# the Solver, in the tool ("solver") prompt regime -- no Challenger, no round
+# loop, no collection. Read by scripts/train_solver_from_exp.sh, which runs:
+#   prep_solver_from_exp.py -> train_solver.sh -> export_hf.sh -> eval_solver.sh
+#
+# This is an ablation: continue-train the tool-only run's final Solver on the
+# fixed tool-mode question bank and eval BOTH modes to read the effect (and any
+# cross-mode transfer) vs that run's round-6 numbers.
+#
+# For a direct-mode variant: copy this file, set train_mode: direct, and give it
+# a distinct model_name + ckpt_root. The script needs no changes.
+
+# Prompt regime to train the Solver in: tool | direct.
+train_mode: tool
+
+# Source of the reused questions. Any run's data/solver parquets work -- prep
+# reads the mode-agnostic mcq_text/gold_label/image from each row's metadata and
+# rebuilds tool-mode rows, so a tool-only, direct-only, or cotrain source are all
+# fine (dedup collapses any duplication). Default: the tool-only sqrt-acc-margin
+# run. Point this at a different run to reuse its questions instead.
+source_glob: /root/slime-rzero/checkpoints/rzero-qwen2_5_3b-sqrt_acc_margin-4x4-chunked/data/solver/round_*.parquet
+
+# Starting Solver weights (this round trains FROM here). Default: the tool-only
+# run's final Solver HF. Set to the base model to train a single mode from scratch.
+init_solver_hf: /root/slime-rzero/checkpoints/rzero-qwen2_5_3b-sqrt_acc_margin-4x4-chunked/hf/solver/round_6
+
+# HF assets (config/tokenizer/processor + vision tower) for the FSDP->HF export
+# origin, and the source of the auto-detected Solver family.
+base_hf: /root/slime-rzero/pretrained_models/Qwen2.5-VL-3B-Instruct
+
+# Label only: wandb group (rzero-solver-<model_name>) + save/eval dir naming.
+model_name: Qwen2.5-VL-3B-solver-from-exp-tool
+
+# Solver family (tool-mode system prompt + zoom-tool schema) and its serve yaml.
+# Leave family empty to auto-detect from base_hf's config.json.
+solver_family: qwen2_5_vl
+solver_serve_config: serve_solver_qwen2_5_vl_3b.yaml
+
+# Solver phase steps (--num-rollout). train_solver.sh draws rollout_batch_size(8)
+# prompts/step, so N steps = 8*N prompt-draws (with --rollout-shuffle repeating
+# over the pool). 40 => 320 draws ~= 2 epochs over a ~160-unique-MCQ pool; tune
+# to your actual pool size (prep prints the unique-MCQ count).
+solver_steps: 40
+solver_max_turns: 8
+
+# Cap on reused unique MCQs (empty => use all questions from the source run).
+max_mcqs: ""
+
+# Chunked fp32 log-prob/entropy path (0 = legacy full-tensor). 1024 bounds the
+# fp32 [T, vocab] peak so the run fits comfortably. See exps/TROUBLESHOOTING.md 5.
+logprob_chunk_size: 1024
+
+# Output root: prep parquet, FSDP ckpt, exported HF, eval summaries.
+ckpt_root: /root/slime-rzero/checkpoints/solver-from-exp-qwen2_5_3b-tool
+
+# --- Post-train eval (both modes; each self-disables when its questions empty) -
+eval_questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+eval_image_root: /root/slime-rzero/datasets/vstar_bench
+eval_n_samples: 1
+eval_temperature: 0
+eval_serve_gpus: 8
+
+eval_hrbench4k_questions: /root/slime-rzero/datasets/hrbench4k_eval/questions.jsonl
+eval_hrbench4k_image_root: /root/slime-rzero/datasets/hrbench4k_eval
+eval_realworldqa_questions: /root/slime-rzero/datasets/realworldqa_eval/questions.jsonl
+eval_realworldqa_image_root: /root/slime-rzero/datasets/realworldqa_eval

@@ -1,0 +1,141 @@
+# Marvo flagship config: Challenger=Solver=Qwen2.5-VL-3B,
+# sqrt-acc-margin reward, tool+direct co-training, 4/4 GPU split, chunked
+# log-prob path. Port of v1's
+# rzero-qwen2_5_3b-sqrt_acc_margin-4x4-chunked-cotrain.yaml onto the unified
+# v2 schema — every hyperparameter (including the ones v1 hardcoded in its
+# per-phase bash scripts) is set here.
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/base/rzero_qwen2_5_3b.yaml
+
+run:
+  name: qwen2_5_3b-4x4-chunked-cotrain-v2   # label (wandb group prefix + manifest)
+  rounds: 6
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_3b-sqrt_acc_margin-4x4-chunked-cotrain
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # drop each phase's FSDP dir once its HF export finishes
+  max_hf_keep:          # empty => keep every round's HF ckpt
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen2_5_vl  # registered name; a dotted path (my_pkg:MY_MODEL) also works
+    base_hf: /root/slime-rzero/pretrained_models/Qwen2.5-VL-3B-Instruct
+    serve:              # sglang flags for serving this model (over plugin defaults)
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen2_5_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen2.5-VL-3B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+  image_root: /root/slime-rzero/datasets/rzero_train_v0
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps (one pass)
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger        # registered name or dotted path to an Agent / generate fn
+    params:
+      variant: tool_zoom_in_free  # naive | tool_zoom_in | tool_zoom_in_sample | tool_zoom_in_free
+      max_turns: 5
+  reward:
+    name: solver_scored
+    params:
+      reward_type: acc_sqrt_margin
+      on_parse_fail: -1.0
+  reward_solver_mode: both        # the *_margin types run both regardless
+  reward_solver_primary_mode: tool
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 12
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 64
+  training:
+    steps: 20
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12      # global batch = 8*12 = 96 over 4 DP ranks
+    max_response_len: 4096
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.5      # 4/4 split: 3B on 4 GPUs
+    logprob_chunk_size: 1024      # chunked fp32 log-prob path (0 = legacy)
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5
+      gold_key: gold_label
+  # Co-training: every kept MCQ emits a tool row AND a direct row, so
+  # solver_steps is doubled (8*40 = 320 = the full 2*160-row parquet).
+  train_mode: both
+  direct_ratio: 0.5
+  training:
+    steps: 40
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 6144
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 160
+  concurrency: 8
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 4096, repetition_penalty: 1.05}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 32
+
+eval:
+  n_samples: 1
+  temperature: 0
+  serve_gpus: 8
+  benchmarks:
+    - name: vstar
+      questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+      image_root: /root/slime-rzero/datasets/vstar_bench
+    - name: hrbench4k
+      questions: /root/slime-rzero/datasets/hrbench4k_eval/questions.jsonl
+      image_root: /root/slime-rzero/datasets/hrbench4k_eval
+    - name: realworldqa
+      questions: /root/slime-rzero/datasets/realworldqa_eval/questions.jsonl
+      image_root: /root/slime-rzero/datasets/realworldqa_eval
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 4    # collection: Solver server on low 4 ...
+  collect_challenger_gpus: 4  # ... Challenger server on high 4 (disjoint)

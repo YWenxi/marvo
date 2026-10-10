@@ -1,0 +1,30 @@
+# Final eval: instruct7b run round-2 solver REMAINING benchmarks (vstar done), served externally via vllm on
+# :8001 (--direct-url). Protocol matches the in-run per-round quick
+# evals (official tier, t0.6/top_k20, tightened caps) for comparability.
+model:
+  path: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_7b-rl-pyvision-official-acc-margin-3r-pyvisionpool/hf/solver/round_1
+  plugin: ""                # qwen3_vl auto-detect from the export's config.json
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 10   # CUT 20->10 (user-directed 2026-09-22): bound deep episodes
+  repetition_penalty: 1.0
+  max_workers: 96   # dp4tp2 server (user-directed 2026-09-22)
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+  sandbox_timeout: 60       # CUT official-300 -> 60 (user-directed): bound sandbox turns
+  max_images: 20
+
+benchmarks:
+  - name: mathvision_full   # full test split 3040q
+  - name: wemath
+
+out_dir: /root/slime-rzero/evals/bench_rl7b_evolution/round_1
+tag: rl7b-round1
+

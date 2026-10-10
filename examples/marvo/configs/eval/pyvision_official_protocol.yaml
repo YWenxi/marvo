@@ -1,0 +1,73 @@
+# OFFICIAL-protocol eval: reproduces the released PyVision-RL-Eval harness
+# (references/PyVision-RL-Eval) end-to-end:
+#
+#   * sampling: temp 0.6 / top_p 1.0 / top_k 20 / min_p 0.0 / rp 1.0,
+#     max_tokens 16000 (run_eval_pl.sh:18-22,137)
+#   * episode loop: generations retried 5x on finish_reason=length; episodes
+#     capped by image count (50) rather than code turns; aborted/failed
+#     episodes re-run up to 40 rounds; chronic failures DROPPED from the
+#     denominator (eval_gpt_pl.py:939-946)
+#   * wire format: <tool_response><interpreter>… feedback wrapper, empty
+#     sections omitted, Error: {msg} @400 chars, last-```python-block
+#     extraction, permissive sandbox (no import allowlist), 300s timeouts
+#   * scoring: llm_judge on open/math rows (ICE few-shot prompts ported);
+#     falls back to rule scorers with judge=rules-fallback stamped in metrics
+#     unless OFFICIAL_JUDGE_BASE_URL/OFFICIAL_JUDGE_MODEL are set
+#   * V*: repeat-32 (official vstar_bench_repeat32 headline protocol)
+#   * MathVista: official_prompt (Hint line dropped, A.-style options)
+#
+# Remaining documented deviations: sandbox timeout restarts the worker
+# (official wedges), MathVerse/HRBench official prompt provenance (their prep
+# scripts are unshipped — ours use the shipped dataset fields), judge random
+# seed, PNG-vs-mislabeled-JPEG figure transport (no-op).
+#
+#   PYTHONPATH=/root/slime-rzero python3 -m examples.marvo.eval.run \
+#       examples/marvo/configs/eval/pyvision_official_protocol.yaml
+
+model:
+  path: /root/slime-rzero/pretrained_models/PyVision-Image-7B-SFT
+  plugin: ""                # auto-detect from config.json (qwen2_5_vl)
+  gpus: "0,1,2,3,4,5,6,7"
+  port: 30001
+  fleet: 8                  # 8 x dp1 behind a router: 8 independent mm gates
+  serve: {}
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  min_p: 0.0
+  repetition_penalty: 1.0
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 50        # co-caps official episodes (2*min(images,turns)+4);
+                            # 50/50 = unchanged official 104-generation net
+  official_reference: true
+  # DEVIATION: official retries 40x; doomed questions retry whole episodes and
+  # dominate wall-clock, so we cap at 5 (still stamps n_excluded_samples).
+  max_episode_retries: 5
+  max_workers: 64
+  strict_reference: true
+
+benchmarks:
+  - name: vstar             # 191q MCQ; official headline = repeat-32
+    sampling: {n_samples: 32}
+  - name: tirbench          # full 1215q (TIR has no official PyVision protocol;
+                            # its own per-task judges stay rule-based)
+    sampling: {n_samples: 1}
+  - name: mathvision        # 304q; open rows judged (math ICE set)
+    loader: {llm_judge: true}
+  - name: realworldqa       # 765q; open rows judged (visual_search ICE set)
+    loader: {llm_judge: true}
+  - name: mathvista         # 1000q; official prompt + judged free-form
+    loader: {official_prompt: true, llm_judge: true}
+  - name: chartqa           # 2500q; judged (chart ICE set)
+    loader: {llm_judge: true}
+  - name: mathverse         # 3940q; judged free-form (math ICE set)
+    loader: {llm_judge: true}
+  - name: hrbench_4k        # 800q MCQ
+  - name: hrbench_8k        # 800q MCQ
+
+out_dir: /root/slime-rzero/evals/bench_official_protocol
+tag: official-protocol

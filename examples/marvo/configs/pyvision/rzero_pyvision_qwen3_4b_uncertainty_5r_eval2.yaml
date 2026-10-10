@@ -1,0 +1,152 @@
+# Marvo config: PYVISION regime + UNCERTAINTY reward, 5-ROUND run —
+# the UNCERTAINTY counterpart of rzero_pyvision_qwen3_4b_acc_margin_n1_10r_eval2.yaml
+# (user, 2026-08-30). Everything is inherited from the eval2 config (pyvision-wire
+# challenger, eval avg@2, max_hf_keep null, 6/2 collection split, collection
+# solver concurrency 128); only the reward axis changes, following
+# rzero_pyvision_qwen3_4b_uncertainty_10r.yaml:
+#   * reward_type: uncertainty (classic R-Zero: 1 - 2|p_hat - 0.5| on pyvision)
+#   * reward_solver_mode: pyvision (single-mode scoring — no direct solves, so
+#     reward scoring is ~4x the acc-margin n=1 cost, not 8x)
+#   * challenger.solver_sampling.n_samples: 4 (user, 2026-08-30 — p_hat
+#     granularity {0,.25,.5,.75,1} -> reward in {0,.5,1}; n=1 would be degenerate)
+#   * rounds: 5
+# Direct stays UNTRAINED (train_mode: pyvision); eval still runs both modes.
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero WANDB_MODE=offline \
+#     python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/pyvision/rzero_pyvision_qwen3_4b_uncertainty_5r_eval2.yaml
+
+run:
+  name: qwen3_4b-pyvision-uncertainty-5r-eval2
+  rounds: 5
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-qwen3_4b-pyvision-uncertainty-5r-eval2
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # deferred prune keeps the latest FSDP dir per side for
+                        # optimizer carryover (see Orchestrator._carryover_load)
+  max_hf_keep:          # null = keep EVERY round's HF export (eval2 convention)
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+  image_root: /root/slime-rzero/datasets/rzero_train_v0
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps = 80
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_pyvision_free  # PYVISION-WIRE challenger (eval2 convention)
+      max_turns: 5
+  reward:
+    name: solver_scored
+    params:
+      reward_type: uncertainty  # classic R-Zero: 1 - 2|p_hat - 0.5| on pyvision
+      on_parse_fail: -1.0
+  reward_solver_mode: pyvision    # single-mode scoring (uncertainty needs no margin)
+  reward_solver_primary_mode: pyvision
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 4                  # p_hat granularity (user, 2026-08-30); n=1 degenerate
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 4096              # tail cap (smoke-v2 patch)
+    max_tool_turns: 4             # tail cap on reward-solve chains
+    concurrency: 128              # validated 2.9x on reward solves (smoke v2)
+  training:
+    steps: 10                   # 10*8 = 80 images/round
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12      # global batch = 8*12 = 96 over 4 DP ranks
+    max_response_len: 8192      # pyvision episodes carry figure observation
+                                # tokens in the response budget (6r convention)
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.5      # 4/4 split: 4B on 4 GPUs
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8              # pyvision rows auto-raise to 2*code_budget+4
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5
+      gold_key: gold_label
+      tool_bonus: 0.2           # price inspection (anti short-circuit; smoke-validated)
+  # Pyvision-ONLY solver training (eval2 convention): every kept MCQ emits ONE
+  # pyvision row, so the parquet is <= 80 rows and 10 steps * rollout_bs 8 is
+  # exactly one pass. Direct stays UNTRAINED — the eval's direct column is the
+  # true comparator.
+  train_mode: pyvision
+  direct_ratio: 0.5             # unused when train_mode != *_both
+  training:
+    steps: 10                   # pyvision-only: <= 80 rows = one pass at 10 * bs 8
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 8192      # pyvision p99 ~6.9k text tokens (RESULTS.md)
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 80            # one pass: 80 MCQs per round
+  concurrency: 8
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 4096, repetition_penalty: 1.05}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 128            # 6r-series tuning: filter does ~8x generation work
+
+eval:
+  n_samples: 2              # avg@2 (eval2 convention)
+  temperature: 1.0          # temp 0 at n=2 draws two identical greedy samples
+  repetition_penalty: 1.0       # pyvision finding: no rp with the guards (0.817 > 0.780)
+  modes: pyvision,direct        # cross-run comparability (direct is untrained here)
+  interval: 1               # eval EVERY round
+  num_workers: 128            # server capacity ~1024 (8 dp x 128); sandbox pool follows
+  serve_gpus: 8
+  benchmarks:
+    - name: tir_bench         # 196-question stratified subset (24/category)
+      questions: /root/slime-rzero/datasets/TIR-Bench/eval_questions_24pc.jsonl
+      image_root: /root/slime-rzero/datasets/TIR-Bench
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 6    # collection: Solver server (filter, ~8x work) on low 6 ...
+  collect_challenger_gpus: 2  # ... Challenger server (generation) on high 2 (6r split)

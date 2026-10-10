@@ -1,0 +1,121 @@
+# R-Zero co-training configuration. Read by scripts/train_rzero.sh.
+# Each "big iteration" (round) runs `challenger_steps` Challenger training steps,
+# then collects + difficulty-filters MCQs, then runs `solver_steps` Solver
+# training steps. Weights are passed between phases via FSDP->HF conversion.
+
+rounds: 6                 # R: number of big iterations
+challenger_steps: 20      # m: Challenger --num-rollout per round
+solver_steps: 20          # n: Solver --num-rollout per round
+
+model_name: Qwen3-VL-4B-Instruct
+base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+
+# Image pool (user-provided). data_prep.py builds the Challenger parquet from
+# this once; collect_mcqs.py reads the same pool each round.
+images_jsonl: /root/slime-rzero/datasets/rzero_train_v0/images.jsonl
+image_root: /root/slime-rzero/datasets/rzero_train_v0
+
+# Challenger (any variant in challenger_rl): naive | tool_zoom_in |
+# tool_zoom_in_sample | tool_zoom_in_free
+challenger_type: tool_zoom_in_free
+challenger_max_turns: 5
+
+# Per-round Challenger images. Each round trains on a slice of the deduped,
+# deterministically shuffled pool; the offset advances by the slice size each round
+# (disjoint), wrapping to the start when it runs past the end (cyclic reuse).
+#   challenger_rollout_batch_size: distinct prompts/step (kept in sync with the
+#     phase script; round consumes batch * challenger_steps distinct prompts).
+#   challenger_images_per_round: slice size. Empty => batch * challenger_steps
+#     (exactly one disjoint pass/round). Set SMALLER to train multiple epochs on
+#     the same subset; LARGER for a wider pass.
+challenger_rollout_batch_size: 8
+challenger_shuffle_seed: 42
+challenger_images_per_round: ""
+# Parallel worker processes for the per-round data_prep (selective-search bound).
+data_prep_workers: 32
+# Challenger-phase reward (challenger_rl.reward). uncertainty_margin = the gap in
+# Solver uncertainty between tool and direct modes; both modes' uncertainty is
+# anchored to the SAME gold label (the MCQ's correct answer) so the difference is
+# comparable. See reward._reward_from_summaries / _uncertainty(pseudo=gold).
+reward_type: acc_sqrt_margin
+solver_primary_mode: tool
+solver_mode: both
+solver_n_tool: 4
+solver_n_direct: 4
+
+# Solver (on-policy "thinking with images" agent)
+solver_max_turns: 8
+
+# Solver training mode: which prompt regime(s) to train the Solver on.
+#   tool    – multi-turn image_zoom_in_tool loop (default, backward compatible)
+#   direct  – single-turn answer, no tools
+#   both    – co-train on both in one slime job, sharing rollout infrastructure.
+# solver_train_mode: tool
+# solver_train_direct_ratio: 0.5   # fraction direct when mode=both
+
+# Difficulty filter (R-Zero curriculum): keep MCQs whose Solver pass-rate is in
+# [low, high], estimated from filter_k solves.
+difficulty_low: 0.25
+difficulty_high: 0.75
+filter_k: 8
+
+# MCQs generated per image during collection. Each image is loaded and its
+# selective-search proposals computed once, then the Challenger is sampled this
+# many times (each draws a fresh proposal subset) to produce distinct MCQs. Raise
+# to grow the candidate pool fed to the difficulty filter WITHOUT scanning more
+# images: only ~35% of generated MCQs land in the [low, high] band, so 1 MCQ over
+# a 320-image slice yields ~110 kept -- far short of the rollout_batch_size *
+# solver_steps distinct prompts the Solver phase consumes (=> heavy repetition).
+# 3 lifts the kept count to ~the max_mcqs cap so the Solver sees fresh prompts.
+mcqs_per_image: 4
+
+# Cap collection: stop after this many MCQs survive the filter, so a round does
+# not solve all images (the Solver phase only consumes
+# rollout_batch_size * num_rollout distinct prompts). Empty => no cap (process
+# the whole pool).
+max_mcqs: 160
+
+# Output root for checkpoints, converted HF, and per-round solver parquets.
+ckpt_root: /root/slime-rzero/checkpoints/rzero
+
+# Single-node GPU split.
+#  - Challenger phase: served Solver on the top `solver_serve_gpus`; Challenger
+#    trains on the rest.
+#  - Collection: Solver server on `collect_solver_gpus` (low end) + Challenger
+#    server on `collect_challenger_gpus` (high end), disjoint.
+#  - Solver phase: whole node.
+solver_serve_gpus: 4
+collect_solver_gpus: 4
+collect_challenger_gpus: 4
+
+# --- Monitoring / eval (optional; each feature self-disables when empty/0) ----
+# Solver eval at the baseline (round 0) and after every round, against a FIXED
+# external benchmark, so "is the Solver improving?" is measured against a stable
+# reference. Point eval_questions at a V*-schema JSONL
+# ({image,text,label,category,question_id}); leave empty to skip eval entirely.
+# Results: ckpt_root/data/eval/round_<r>/solver/aggregate_metrics.json and a
+# cross-round ckpt_root/data/eval/summary.csv.
+eval_questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+eval_image_root: /root/slime-rzero/datasets/vstar_bench   # image root for eval_questions (defaults to image_root)
+eval_n_samples: 1         # Solver samples per mode (tool+direct) per question (1 suffices at temp 0)
+eval_temperature: 0       # eval sampling temperature (0 = greedy; raise to diverge n samples)
+eval_serve_gpus: 8        # GPUs for the eval Solver server (GPUs are free here)
+
+# Additional eval benchmarks (V*-schema JSONL built by
+# examples/visual_rzero/data/prepare_eval_data.py). Each is evaluated alongside
+# eval_questions every round; leave a *_questions key empty to disable that one.
+# Each writes its own ckpt_root/data/eval/<name>/ and summary_<name>.csv.
+eval_hrbench4k_questions: /root/slime-rzero/datasets/hrbench4k_eval/questions.jsonl
+eval_hrbench4k_image_root: /root/slime-rzero/datasets/hrbench4k_eval
+eval_hrbench8k_questions: /root/slime-rzero/datasets/hrbench8k_eval/questions.jsonl
+eval_hrbench8k_image_root: /root/slime-rzero/datasets/hrbench8k_eval
+eval_realworldqa_questions: /root/slime-rzero/datasets/realworldqa_eval/questions.jsonl
+eval_realworldqa_image_root: /root/slime-rzero/datasets/realworldqa_eval
+
+# Fixed-image probe: each round, re-ask the Challenger on the first `probe_count`
+# images of the pool (no difficulty filter) and record the MCQ + Solver pass-rate
+# /uncertainty/margin, so a fixed image's question can be diffed across rounds.
+# Reuses the live collection servers. 0 disables. Output:
+# ckpt_root/data/probe/round_<r>.jsonl. (Per-round collect difficulty metrics are
+# always written to ckpt_root/data/metrics/round_<r>.json + metrics/summary.csv.)
+probe_count: 8

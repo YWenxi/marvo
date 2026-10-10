@@ -1,0 +1,235 @@
+# Marvo config: PYVISION **OFFICIAL-REFERENCE** regime on
+# PyVision-SFT **Qwen3-VL-4B** (checkpoints/pyvision-sft-qwen3vl-4b/hf_iter429 —
+# frozen-ViT SFT on PyVision-Image-SFT-Data) — 3-round **uncertainty@4** run on
+# the 44,643-image PyVision-Image-RL-Data pool.
+#
+# Exact clone of rzero_pyvision_qwen3vl4b_sft_official_acc_margin_3r_pyvisionpool.yaml
+# (user-directed 2026-09-15) — the 4B reward-type A/B, same structure as the
+# 7B official acc_margin-vs-uncertainty pair. ONLY the Challenger reward
+# changes:
+#   * reward_type: acc_margin -> uncertainty  (classic R-Zero:
+#     1 - 2*|p_hat - 0.5| over committed letters, majority pseudo-label)
+#   * reward_solver_mode: both -> pyvision    (single-mode scoring — the
+#     uncertainty reward needs no direct comparator; halves reward-solve cost)
+#   * solver_sampling.n_samples: 1 -> 4       (uncertainty needs p_hat
+#     granularity; @4 is the standing user convention from 2026-08-19)
+# Everything else identical — INCLUDING the crash-driven 4B fixes the
+# acc_margin run earned (solver max_response_len 4096, pyvision_max_images
+# 10; see that config's comments): official protocol in training, challenger
+# hybrid 8-code-turn budget + 30s sandbox, temp-1.0 rollouts, harness-backend
+# per-round evals (vstar + tirbench_24pc, official sampling t0.6/top_k20,
+# max_images 20, max_tool_turns 20), gold_answer solver reward, pyvision-only
+# solver training, no packing, async solver, same pool slices (offsets
+# 0/1280/2560, seed 42) -> round-by-round comparable with BOTH the 4B
+# acc_margin run and the 7B runs.
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero WANDB_MODE=offline \
+#     python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/pyvision/rzero_pyvision_qwen3vl4b_sft_official_uncertainty_3r_pyvisionpool.yaml
+
+run:
+  name: qwen3vl4b-sft-pyvision-official-uncertainty-3r-pyvisionpool
+  rounds: 3               # 3*1280 = 3,840 of the 44,643 pool — no wrap
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-qwen3vl4b-sft-pyvision-official-uncertainty-3r-pyvisionpool
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # deferred prune keeps the latest FSDP dir per side for
+                        # optimizer carryover (see Orchestrator._carryover_load)
+  max_hf_keep:          # null = keep EVERY round's HF export (eval2 convention)
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/checkpoints/pyvision-sft-qwen3vl-4b/hf_iter429
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/checkpoints/pyvision-sft-qwen3vl-4b/hf_iter429
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+      fleet: 4                # 4 independent servers behind a router on EVERY
+                              # solver server size (eval 8 GPUs -> 4xdp2,
+                              # reward-solve/collection 4 GPUs -> 4xdp1).
+                              # Multiplies the mm preprocessing gate.
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/PyVision-Image-RL-Data/images.jsonl
+  image_root: /root/slime-rzero/datasets/PyVision-Image-RL-Data
+  max_image_edge: 1536      # 5r pyvisionpool convention (minio3 hi-res slice)
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round: 1280  # cyclic disjoint slice/round; all rounds fresh
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_pyvision_free
+      max_turns: 10             # collection session budget (orchestrator reads
+                                # this for CollectJob.challenger_max_turns)
+      strict_reference: true
+      official_reference: true  # OFFICIAL HYBRID: <tool_response> wire,
+                                # permissive sandbox, official errors,
+                                # last-block extraction ...
+      image_cap: false          # ... but the code-turn budget is KEPT (not
+                                # the image-count cap): authoring episodes
+                                # must stay short
+      pyvision_timeout: 30      # 30s sandbox (official auto is 300s — a wedge
+                                # would stall the sync-colocate phase)
+      pyvision_max_code_turns: 8   # training-tool budget = reference safety cap
+      pyvision_max_figure_edge: 1536  # engine-path figure cap (same as solver):
+                                # dpi-inflated raw savefigs OOM'd the colocate
+                                # trainer on the 7B acc_margin run (2026-09-10)
+  reward:
+    name: solver_scored
+    params:
+      reward_type: uncertainty  # classic R-Zero: 1 - 2|p_hat - 0.5| on the
+                                # pyvision mode (majority pseudo-label)
+      on_parse_fail: -1.0
+  reward_solver_mode: pyvision  # single-mode scoring (uncertainty needs no
+                                # direct comparator)
+  reward_solver_primary_mode: pyvision
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 4                  # uncertainty@4 (standing user convention
+                                  # 2026-08-19): p_hat granularity 0.25
+    temperature: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 8192
+    max_tool_turns: 15            # co-caps official turns: 2*min(20,15)+4=34
+    concurrency: 32
+    strict_reference: true
+    official_reference: true      # reward solves see exactly what eval sees
+    max_images: 20                # DEVIATION: tightened rollout budget (eval 50)
+  training:
+    steps: 10                   # 10*32 = 320 images/round
+    rollout_batch_size: 32
+    n_samples_per_prompt: 4     # global batch = 32*4 = 128 over 4 DP ranks
+    max_response_len: 4096      # halved 8192 -> 4096 on the 7B acc_margin run
+                                # (2026-09-10 colocate-trainer OOM); kept here
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    rollout_num_gpus_per_engine: 2
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8
+      strict_reference: true
+      official_reference: true  # ON-POLICY ROLLOUT under the released protocol
+      pyvision_max_images: 10   # HALVED 20 -> 10 (2026-09-14): r3 solver train
+                                # OOM'd in _compute_log_prob — 24.31 GiB full
+                                # bf16 logits alloc on an ~80k-token row (20
+                                # hi-res images ~4k tok each) with ~45 GiB
+                                # already eaten by the UNCHECKPOINTED ViT
+                                # forward over those patches. The 4096 response
+                                # cap fixed text whales; image whales need the
+                                # image cap. 10 imgs worst case ~46k tok ->
+                                # ~55 GiB peak, ~24 GiB headroom. Training-only
+                                # deviation (eval keeps 20/50); generation net
+                                # = 2*min(10,15)+4 = 24 turns.
+      pyvision_max_figure_edge: 1536  # ENGINE-path figure cap (the eval HTTP
+                                # path keeps raw full-res transport)
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5      # prices no_format/aborted official episodes
+      gold_key: gold_label
+      tool_bonus: 0.2           # price inspection (anti short-circuit)
+  # Pyvision-ONLY solver training: every kept MCQ emits ONE pyvision row;
+  # direct stays UNTRAINED as the eval comparator.
+  train_mode: pyvision
+  direct_ratio: 0.5             # unused when train_mode != *_both
+  training:
+    steps: 20                   # 20 * 64 = 1280 prompts = ONE PASS over the
+    rollout_batch_size: 64      # round's 1280 MCQs (never epochs — 10r convention)
+    n_samples_per_prompt: 8
+    max_response_len: 4096      # HALVED 8192 -> 4096 (2026-09-14): r1 solver
+                                # train OOM'd at rollout 2 first-microbatch
+                                # backward (15.06 GiB full-vocab grad alloc on
+                                # a ~50k-token whale row — 20 hi-res images +
+                                # long transcript; ~8 GiB short on an 80G GPU).
+                                # Same fix class as the 7B challenger halving:
+                                # truncated tail episodes price as format_
+                                # penalty (-0.5), steering back to compact rows.
+    temperature: 1.0
+    lr: 1e-6
+    async_train: true           # 4 train + 4 rollout GPUs, disaggregated
+    # Dynamic micro-batch packing stays DISABLED (packing breaks VLM logprob
+    # alignment — the 2026-09-03 A/B stands; NEVER re-enable for VLM phases).
+    sglang_mem_fraction: 0.5
+    rollout_num_gpus_per_engine: 2
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 4               # 4 solves/candidate; band granularity 0.25
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 1280          # ~1 kept/image on the 1280-image slice
+  concurrency: 64           # measured knee on the 4/4 fleet topology
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 8192, repetition_penalty: 1.0}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 10240
+    max_tool_turns: 15          # co-caps official turns: 2*min(20,15)+4=34
+    concurrency: 48
+    strict_reference: true
+    official_reference: true    # filter sees the official solver (curriculum
+                                # honesty vs the on-policy rollout)
+    max_images: 20              # same tightened cap as the rollout
+
+eval:
+  backend: harness          # per-round evals through the standalone eval/
+                            # BenchJob path — byte-comparable with offline
+                            # sweeps (same loaders, TIR judges, extraction)
+  official_reference: true  # the official protocol tier, retries included
+  temperature: 0.6          # official eval sampling (NOT the training rollout
+  top_p: 1.0                # sampling — rollouts stay at 1.0)
+  top_k: 20
+  min_p: 0.0
+  repetition_penalty: 1.0
+  max_tokens: 16000
+  max_episode_retries: 5    # our documented deviation (official 40)
+  n_samples: 1              # quick validation only
+  modes: pyvision           # pyvision-only (direct comparator skipped — the
+                            # official tier's headline is the tool policy)
+  interval: 1               # eval EVERY round
+  num_workers: 64
+  serve_gpus: 8
+  # DEVIATION (user-directed, 2026-09-09): inter-round quick-validation evals
+  # run the TIGHTENED episode budget, not the official 50-image cap.
+  # Both caps bind: generation safety net = 2*min(max_images, max_tool_turns)+4
+  # = 44 turns here.
+  max_images: 20
+  max_tool_turns: 20
+  strict_reference: true
+  benchmarks:
+    - name: vstar             # 191q MCQ
+    - name: tirbench_24pc     # 196q stratified TIR subset (per-task judges,
+                              # partial credit — harness scoring)
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 4    # collection: Solver filter fleet on low 4 ...
+  collect_challenger_gpus: 4  # ... Challenger authoring fleet on high 4.
+  collect_solver_fleet: 4
+  collect_challenger_fleet: 4

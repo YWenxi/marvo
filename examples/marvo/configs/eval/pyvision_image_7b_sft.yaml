@@ -1,0 +1,44 @@
+# Benchmark eval: PyVision-Image-7B-SFT on the dataset_for_eval suite.
+#
+# Paper reference (PyVision-Image-SFT, pyvision mode): V* 75.98,
+# HRBench-4K 73.25, HRBench-8K 66.75, MathVision 25.07, MathVerse 47.23,
+# WeMath 31.90 (WeMath not downloaded; absent here).
+#
+#   PYTHONPATH=/root/slime-rzero python3 -m examples.marvo.eval.run \
+#       examples/marvo/configs/eval/pyvision_image_7b_sft.yaml [--limit N]
+#
+# strict_reference pyvision episodes (paper-faithful: no hint/injection/
+# guards/force-commit), temp 0, n=1, 15-turn budget — the regime the 3r-bigpool
+# strict runs were validated in.
+
+model:
+  path: /root/slime-rzero/pretrained_models/PyVision-Image-7B-SFT
+  plugin: ""                # auto-detect from config.json (qwen2_5_vl)
+  gpus: "0,1,2,3,4,5,6,7"
+  port: 30001
+  fleet: auto               # 4 x dp2 behind a router: 4 independent mm gates
+  serve: {}
+
+sampling:
+  modes: [pyvision]         # add "direct" for the no-tool column
+  temperature: 0.0
+  n_samples: 1
+  max_tokens: 10240
+  max_tool_turns: 15        # the reference PyVision-RL safety cap
+  repetition_penalty: 1.0
+  max_workers: 64           # 16/HTTP-worker mm-saturation bound is per-server;
+                          # the 4-worker fleet gates at 4x32, 64 is in-band
+  strict_reference: true
+
+benchmarks:
+  - name: vstar             # 191q MCQ (internal jsonl)
+  - name: hrbench_4k        # 800q MCQ
+  - name: hrbench_8k        # 800q MCQ
+  - name: mathvision        # 304q testmini (190 MCQ + 114 open math)
+  - name: mathverse         # 3940q testmini (2180 MCQ + 1760 free-form math)
+  - name: mathvista         # 1000q testmini (540 MCQ + 460 free-form)
+  - name: chartqa           # 2500q open (relaxed accuracy)
+  - name: realworldqa       # 765q MCQ
+
+out_dir: /root/slime-rzero/evals/bench_pyvision_image_7b_sft
+tag: pyvision-image-7b-sft

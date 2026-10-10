@@ -1,0 +1,14 @@
+model-path: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+# NOT 0.0.0.0: sglang's warmup thread polls server_args.url() (== --host); under
+# an HTTP_PROXY where NO_PROXY only covers localhost/127.0.0.1, a 0.0.0.0 poll
+# routes through the proxy, 502s, and warmup self-kills the live server. 127.0.0.1
+# is in NO_PROXY so the poll bypasses the proxy. See rzero/scripts/launch_serve.sh.
+host: 127.0.0.1
+port: 30001
+mem-fraction-static: 0.75
+# Throughput knobs for the reward Solver. The Solver is hit with hundreds of
+# concurrent solves per rollout step; these let each worker batch aggressively
+# and keep large image prefills from blocking decode. Tune to GPU headroom.
+max-running-requests: 128
+chunked-prefill-size: 4096
+cuda-graph-max-bs: 64

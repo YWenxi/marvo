@@ -1,0 +1,40 @@
+# round_2 solver of the qwen3vl-4b official trunc3 run, full canonical
+# 7-bench set via the EXTERNAL vllm server (--direct-url :8002).
+# Exact clone of evals/bench_official_qwen3vl4b_sft/round_*/eval_all.yaml
+# protocol (the acc_margin twin's eval-all) for row-comparable ablation.
+model:
+  path: /root/slime-rzero/checkpoints/rzero-v2-qwen3vl4b-sft-pyvision-official-acc-margin-trunc3-3r-pyvisionpool/hf/solver/round_2
+  plugin: qwen3_vl
+  gpus: "0"
+  port: 30099
+  fleet: 0
+  serve: {}
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  min_p: 0.0
+  repetition_penalty: 1.0
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 20
+  max_images: 50
+  official_reference: true
+  max_episode_retries: 5
+  max_workers: 64           # 96 in the twin's single-run config; 64 x3 parallel
+  strict_reference: true
+  sandbox_timeout: 120
+
+benchmarks:
+  - name: mathvision_full
+  - name: mathverse
+  - name: wemath
+  - name: tirbench
+  - name: vstar
+  - name: hrbench_4k
+  - name: realworldqa
+
+out_dir: /root/slime-rzero/evals/bench_trunc3_evalall/round_2
+tag: trunc3-round-2

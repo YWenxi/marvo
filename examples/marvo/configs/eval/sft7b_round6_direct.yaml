@@ -1,0 +1,29 @@
+# Direct-reasoning eval (no tool use): SFT run round-6 solver, sglang
+# self-serve (fleet auto = 4xdp2). Same official sampling as the pyvision-mode
+# finals for comparability; tool-turn/image caps are irrelevant in direct mode.
+model:
+  path: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_7b-sft-pyvision-official-acc-margin-3r-pyvisionpool/hf/solver/round_6
+  plugin: ""
+  fleet: auto
+
+sampling:
+  modes: [direct]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  repetition_penalty: 1.0
+  max_workers: 48
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+
+benchmarks:
+  - name: wemath
+  - name: mathvision
+  - name: tirbench
+  - name: vstar
+
+out_dir: /root/slime-rzero/evals/bench_sft7b_8r_direct/round_6
+tag: sft7b-round6-direct

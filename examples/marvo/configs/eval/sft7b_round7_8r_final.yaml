@@ -1,0 +1,32 @@
+# Post-8r-run eval: SFT run round-7 solver, self-served via sglang fleet
+# (no --direct-url; fleet auto = 4xdp2). Protocol matches the in-run per-round
+# quick evals (official tier, t0.6/top_k20, tightened 20-caps) and the
+# instruct7b finals for cross-run comparability.
+model:
+  path: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_7b-sft-pyvision-official-acc-margin-3r-pyvisionpool/hf/solver/round_7
+  plugin: ""                # auto-detect from the export's config.json
+  fleet: auto               # sglang fleet (auto = gpus//2 = 4xdp2)
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 20
+  repetition_penalty: 1.0
+  max_workers: 48
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+  max_images: 20
+
+benchmarks:
+  - name: wemath
+  - name: mathvision
+  - name: tirbench          # full 1215q (not the 24pc quick slice)
+  - name: vstar
+
+out_dir: /root/slime-rzero/evals/bench_sft7b_8r/round_7
+tag: sft7b-round7

@@ -1,0 +1,30 @@
+# Final eval: instruct7b run round-3 solver, served externally via vllm on
+# :8001 (--direct-url). Protocol matches the in-run per-round quick
+# evals (official tier, t0.6/top_k20, tightened caps) for comparability.
+model:
+  path: /root/slime-rzero/checkpoints/rzero-v2-qwen2_5_7b-instruct-pyvision-official-acc-margin-3r-pyvisionpool/hf/solver/round_3
+  plugin: ""                # qwen3_vl auto-detect from the export's config.json
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 20
+  repetition_penalty: 1.0
+  max_workers: 48
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+  max_images: 20
+
+benchmarks:
+  - name: vstar
+  - name: tirbench          # full ~1204q (not the 24pc quick slice)
+  - name: wemath
+  - name: mathvision
+
+out_dir: /root/slime-rzero/evals/bench_instruct7b_final/round_3
+tag: instruct7b-round3

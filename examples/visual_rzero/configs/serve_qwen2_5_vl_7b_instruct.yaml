@@ -1,0 +1,5 @@
+model-path: ./pretrained_models/Qwen2.5-VL-7B-Instruct
+host: localhost
+port: 30000
+data-parallel-size: 8
+mem-fraction-static: 0.85

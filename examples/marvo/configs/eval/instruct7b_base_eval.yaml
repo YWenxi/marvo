@@ -1,0 +1,31 @@
+# Final eval: instruct7b run round-2 solver REMAINING benchmarks (vstar done), served externally via vllm on
+# :8001 (--direct-url). Protocol matches the in-run per-round quick
+# evals (official tier, t0.6/top_k20, tightened caps) for comparability.
+model:
+  path: /root/slime-rzero/pretrained_models/Qwen2.5-VL-7B-Instruct
+  plugin: ""                # qwen3_vl auto-detect from the export's config.json
+
+sampling:
+  modes: [pyvision]
+  temperature: 0.6
+  top_p: 1.0
+  top_k: 20
+  n_samples: 1
+  max_tokens: 16000
+  max_tool_turns: 20
+  repetition_penalty: 1.0
+  max_workers: 96   # DOUBLED (user-directed 2026-09-22): dp4tp2 server = 4 engine replicas
+  strict_reference: true
+  official_reference: true
+  max_episode_retries: 5
+  max_images: 20
+
+benchmarks:            # ORDER (user-directed): math first, tir next, vstar last
+  - name: mathvision_full   # full test split 3040q
+  - name: wemath
+  - name: tirbench          # full ~1215q
+  - name: vstar
+
+out_dir: /root/slime-rzero/evals/bench_7b_instruct_base
+tag: 7b-instruct-base
+

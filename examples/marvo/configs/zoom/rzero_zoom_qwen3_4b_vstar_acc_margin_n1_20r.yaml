@@ -1,0 +1,172 @@
+# Marvo config: ZOOM + ACC_MARGIN reward, SINGLE-SAMPLE scoring,
+# LONG 20-ROUND run with SHORT rounds on the VSTAR image pool — sibling of
+# rzero_zoom_qwen3_4b_vstar_acc_margin_n1.yaml (the 10-round n=1 run).
+# Identical recipe EXCEPT the per-round volume is quartered so the run can go
+# twice as long for similar total compute:
+#   challenger steps 20 -> 5   (images/round auto-derives to 8*5 = 40, cyclic
+#                               over the pool, so 20 rounds is fine)
+#   collection.max_mcqs 160 -> 40   (keeps the solver at exactly ONE pass over
+#                               the parquet: 40 MCQs * 2 rows (cotrain both) =
+#                               80 rows = 10 steps * rollout_bs 8)
+#   solver steps 40 -> 10
+#   eval.interval 4  (NEW field: evals at rounds 0 baseline, 4, 8, 12, 16, 20
+#                     instead of every round)
+#   max_hf_keep 3 -> 5  (with evals 4 rounds apart, keep=3 would prune the
+#                        previous eval'd checkpoint before it can be compared
+#                        or fall back on; 5 keeps one full inter-eval window)
+#
+# 2026-08-18: FULL RERUN with the optimizer-carryover fix. The first attempt
+# (rounds 1-17) cold-restarted Adam every round (fresh train_agent per phase)
+# and converged markedly slower per solver step than the original n1 run
+# (step-matched vstar tool: -1.6/-6.3/-2.6/-4.7 at steps 40/80/120/160).
+# The orchestrator now resumes each side's previous-round FSDP checkpoint
+# (optimizer + RNG + start_rollout_id; see Orchestrator._carryover_load) and
+# keeps the latest FSDP dir per side (deferred prune). Fix validated by a
+# 2-round smoke run (rzero-v2-smoke-carryover, since deleted): optimizer state
+# verifiably restored, absolute num_rollout math correct, prune timing right.
+#
+# INTERPRETATION CAVEAT: the vstar eval images are IN the training pool
+# (images only — no vstar labels/questions leak; MCQs are challenger-
+# generated). vstar scores are in-distribution; realworldqa is the held-out
+# cross-run comparator.
+#
+# Run:
+#   PYTHONPATH=/root/slime-rzero WANDB_MODE=offline \
+#     python3 -m examples.marvo.entrypoints.run \
+#       examples/marvo/configs/zoom/rzero_zoom_qwen3_4b_vstar_acc_margin_n1_20r.yaml
+
+run:
+  name: qwen3_4b-zoom-acc-margin-n1-20r-vstar-src
+  rounds: 20
+  ckpt_root: /root/slime-rzero/checkpoints/rzero-v2-qwen3_4b-zoom-acc-margin-n1-20r-vstar-src
+  resume: true          # honor per-step sentinels under ckpt_root/state
+  prune_fsdp: true      # drop each phase's FSDP dir once its HF export finishes
+  max_hf_keep: 3        # 5 -> 3 for the carryover rerun (2026-08-18): each side's
+                        # live FSDP dir (~52G) survives one round for optimizer
+                        # carryover, so HF must give back disk. Post-run note: the
+                        # overlay FSDP symlinks were removed after completion —
+                        # solver/round_20 is a real dir on the nvme again.
+  wandb_project: visual-thinking-rzero
+
+models:
+  challenger:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+  solver:
+    plugin: qwen3_vl
+    base_hf: /root/slime-rzero/pretrained_models/Qwen3-VL-4B-Instruct
+    serve:
+      mem-fraction-static: 0.75
+      max-running-requests: 128
+      chunked-prefill-size: 4096
+      cuda-graph-max-bs: 64
+
+data:
+  images_jsonl: /root/slime-rzero/datasets/rzero_train_vstar/images.jsonl
+  image_root: /root/slime-rzero/datasets/vstar_bench
+  max_image_edge: 1024
+  proposer: {name: selective_search, mode: fast, top_n: 128, thumbnail_max: 500}
+  filter: {name: info_intensity}
+  sample_k: 2
+  sample_seed:
+  shuffle_seed: 42
+  images_per_round:     # empty => rollout_batch_size * challenger steps = 40
+  prep_workers: 32
+
+challenger:
+  agent:
+    name: mcq_challenger
+    params:
+      variant: tool_zoom_in_free
+      max_turns: 5
+  reward:
+    name: solver_scored
+    params:
+      reward_type: acc_margin   # tool acc minus direct acc on the served Solver
+      on_parse_fail: -1.0
+  reward_solver_mode: both        # *_margin runs tool+direct regardless
+  reward_solver_primary_mode: tool
+  solver_sampling:                # served Solver scoring during Challenger training
+    n_samples: 1                  # SINGLE-SAMPLE margin: per-mode acc is binary;
+                                  # margin in {-1,0,+1}, group-normalized by GRPO
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 64
+  training:
+    steps: 5                    # SHORT rounds: 5*8 = 40 images/round
+    rollout_batch_size: 8
+    n_samples_per_prompt: 12      # global batch = 8*12 = 96 over 4 DP ranks
+    max_response_len: 4096
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.5      # 4/4 split: 4B on 4 GPUs
+    logprob_chunk_size: 1024      # chunked fp32 log-prob path (0 = legacy)
+    vlm_cache_size_mb: 4096
+
+solver:
+  agent:
+    name: mcq_solver
+    params:
+      max_turns: 8
+  reward:
+    name: gold_answer
+    params:
+      format_penalty: -0.5
+      gold_key: gold_label
+  # Co-training: every kept MCQ emits a tool row AND a direct row, so the
+  # parquet is 2*40 = 80 rows and 10 steps * rollout_bs 8 is exactly one pass.
+  train_mode: both
+  direct_ratio: 0.5
+  training:
+    steps: 10
+    rollout_batch_size: 8
+    n_samples_per_prompt: 8
+    max_response_len: 6144
+    temperature: 1.0
+    lr: 1e-6
+    sglang_mem_fraction: 0.6
+    logprob_chunk_size: 1024
+    vlm_cache_size_mb: 0
+
+collection:
+  filter_k: 8
+  difficulty_low: 0.25
+  difficulty_high: 0.75
+  mcqs_per_image: 4
+  max_mcqs: 40            # scaled down with the round volume (was 160)
+  concurrency: 8
+  probe_count: 8
+  challenger_sampling: {temperature: 1.0, max_tokens: 4096, repetition_penalty: 1.05}
+  solver_sampling:
+    temperature: 1.0
+    repetition_penalty: 1.05
+    max_tokens: 10240
+    max_tool_turns: 5
+    concurrency: 32
+
+eval:
+  n_samples: 1
+  temperature: 0
+  modes: both                 # tool + direct on the trained solver
+  interval: 4                 # eval at rounds 0 (baseline), 4, 8, 12, 16, 20 — these
+                              # are the step-matched A/B points vs the original n1 run
+  serve_gpus: 8
+  benchmarks:
+    - name: vstar
+      questions: /root/slime-rzero/datasets/vstar_bench/test_questions.jsonl
+      image_root: /root/slime-rzero/datasets/vstar_bench
+    - name: realworldqa
+      questions: /root/slime-rzero/datasets/realworldqa_eval/questions.jsonl
+      image_root: /root/slime-rzero/datasets/realworldqa_eval
+
+resources:
+  solver_serve_gpus: 4      # Challenger phase: serve Solver on top 4, train on bottom 4
+  collect_solver_gpus: 4    # collection: Solver server on low 4 ...
+  collect_challenger_gpus: 4  # ... Challenger server on high 4 (disjoint)
